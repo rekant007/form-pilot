@@ -47,6 +47,16 @@
             <span>Run History</span>
             <span id="navHistoryCount" class="nav-badge">0</span>
           </a>
+
+          <a href="/vectors" class="nav-item" data-page="vectors">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <ellipse cx="12" cy="5" rx="9" ry="3"></ellipse>
+              <path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3"></path>
+              <path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"></path>
+            </svg>
+            <span>Vector DB</span>
+            <span id="navVectorCount" class="nav-badge">0</span>
+          </a>
         </nav>
       </div>
 
@@ -323,6 +333,85 @@
             <div id="historyContainer"></div>
           </div>
         </section>
+
+        <!-- PAGE 4: VECTOR DB -->
+        <section id="page-vectors" class="page-view">
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <div class="section-overline">ChromaDB Semantic Engine</div>
+                <h2>Vector Database Status</h2>
+                <p>Profile fields and learned question mappings are stored as 384-dim dense embeddings in <code>.chroma_db</code> for semantic Google Form matching.</p>
+              </div>
+            </div>
+
+            <div class="stats-grid" style="grid-template-columns: repeat(3, minmax(0, 1fr));">
+              <div class="stat-tile">
+                <div id="vecProfileCount" class="stat-value">0</div>
+                <div class="stat-label">Profile Vectors</div>
+              </div>
+              <div class="stat-tile">
+                <div id="vecLearnedCount" class="stat-value" style="color: var(--primary);">0</div>
+                <div class="stat-label">Learned Mappings</div>
+              </div>
+              <div class="stat-tile">
+                <div id="vecEngineName" class="stat-value" style="font-size: 1.05rem; padding-top: 4px;">ChromaDB</div>
+                <div class="stat-label">Local Vector Store</div>
+              </div>
+            </div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <div class="section-overline">Semantic Match Tester</div>
+                <h2>Test Question Against Vector DB</h2>
+                <p>Try a paraphrased question like <em>"Where do you currently pursue your studies?"</em> or <em>"Where can we view your code repositories?"</em>.</p>
+              </div>
+            </div>
+
+            <form id="vectorTestForm">
+              <div class="form-grid">
+                <div class="field">
+                  <label for="vectorTestQuery">Sample Google Form Question</label>
+                  <input type="text" id="vectorTestQuery" placeholder="e.g., Where do you currently pursue your studies?" required />
+                </div>
+                <div class="field" style="justify-content: flex-end;">
+                  <button type="submit" class="btn btn-primary">Run Vector Search</button>
+                </div>
+              </div>
+            </form>
+            <div id="vectorTestResult" class="alert" style="display: none; margin-top: 16px; margin-bottom: 0;"></div>
+          </div>
+
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <div class="section-overline">Teach &amp; Memory</div>
+                <h2>Learned Question Mappings</h2>
+                <p>Explicitly map unusual form questions to any profile field so ChromaDB remembers them across future forms.</p>
+              </div>
+            </div>
+
+            <form id="vectorLearnForm" style="margin-bottom: 18px;">
+              <div class="form-grid-3">
+                <div class="field">
+                  <label for="learnQuestionInput">Form Question Label</label>
+                  <input type="text" id="learnQuestionInput" placeholder="e.g., Shuttle pickup stop" required />
+                </div>
+                <div class="field">
+                  <label for="learnFieldSelect">Maps to Profile Field</label>
+                  <select id="learnFieldSelect" required></select>
+                </div>
+                <div class="field" style="justify-content: flex-end;">
+                  <button type="submit" class="btn btn-secondary">Save to Vector DB</button>
+                </div>
+              </div>
+            </form>
+
+            <div id="learnedMappingsContainer"></div>
+          </div>
+        </section>
       </main>
     </div>
 
@@ -347,6 +436,14 @@
           <polyline points="12 6 12 12 16 14"></polyline>
         </svg>
         <span>History</span>
+      </a>
+      <a href="/vectors" class="mobile-nav-btn" data-page="vectors">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <ellipse cx="12" cy="5" rx="9" ry="3"></ellipse>
+          <path d="M21 12c0 1.66-4 3-9 3s-9-1.34-9-3"></path>
+          <path d="M3 5v14c0 1.66 4 3 9 3s9-1.34 9-3V5"></path>
+        </svg>
+        <span>Vector DB</span>
       </a>
     </nav>
   </div>
@@ -385,6 +482,11 @@
         title: "Run History",
         subtitle: "Review recent Google Form runs and re-launch any URL with one click.",
       },
+      vectors: {
+        path: "/vectors",
+        title: "Vector Database",
+        subtitle: "ChromaDB semantic embeddings for paraphrased questions and learned field mappings.",
+      },
     };
 
     const navItems = document.querySelectorAll(".nav-item");
@@ -400,6 +502,15 @@
     const readinessText = document.getElementById("readinessText");
     const navProfileCount = document.getElementById("navProfileCount");
     const navHistoryCount = document.getElementById("navHistoryCount");
+    const navVectorCount = document.getElementById("navVectorCount");
+    const vectorTestForm = document.getElementById("vectorTestForm");
+    const vectorTestQuery = document.getElementById("vectorTestQuery");
+    const vectorTestResult = document.getElementById("vectorTestResult");
+    const vectorLearnForm = document.getElementById("vectorLearnForm");
+    const learnQuestionInput = document.getElementById("learnQuestionInput");
+    const learnFieldSelect = document.getElementById("learnFieldSelect");
+    const learnedMappingsContainer = document.getElementById("learnedMappingsContainer");
+    let availableProfileFields = [];
 
     const customFieldsList = document.getElementById("customFieldsList");
     const addCustomBtn = document.getElementById("addCustomBtn");
@@ -433,6 +544,7 @@
     function pageFromPath(pathname) {
       if (pathname === "/profile") return "profile";
       if (pathname === "/history") return "history";
+      if (pathname === "/vectors") return "vectors";
       return "runner";
     }
 
@@ -467,6 +579,9 @@
       }
       if (pageKey === "history") {
         loadHistory();
+      }
+      if (pageKey === "vectors") {
+        loadVectorStatus();
       }
     }
 
@@ -590,7 +705,8 @@
           throw new Error(data.detail || "Failed to save profile");
         }
         updateProfileCounts(data.profile || payload);
-        saveFeedback.textContent = "Saved to profile.json";
+        loadVectorStatus();
+        saveFeedback.textContent = data.message || "Saved to profile.json";
         saveFeedback.style.color = "var(--success)";
         saveFeedback.classList.add("visible");
         setTimeout(() => saveFeedback.classList.remove("visible"), 2600);
@@ -652,17 +768,57 @@
         fields.forEach((f) => {
           const tr = document.createElement("tr");
           const reqBadge = f.required ? ` <span class="req-star">*</span>` : "";
-          const valueText = f.filled_value
-            ? `<strong>${escapeHtml(f.matched_key || "")}</strong><br><span class="muted-text">${escapeHtml(f.filled_value)}</span>`
-            : `<span class="muted-text">${escapeHtml(f.note || "—")}</span>`;
+          const methodBadge = f.match_method
+            ? `<span class="method-pill ${escapeHtml(f.match_method)}">${escapeHtml(f.match_method.replace("_", " "))} ${Math.round((f.confidence || 0) * 100)}%</span>`
+            : "";
+
+          let valueHtml = "";
+          if (f.filled_value) {
+            valueHtml = `<strong>${escapeHtml(f.matched_key || "")}</strong>${methodBadge}<br><span class="muted-text">${escapeHtml(f.filled_value)}</span>`;
+          } else {
+            valueHtml = `<span class="muted-text">${escapeHtml(f.note || "—")}</span>`;
+            if (f.status === "unmatched" && availableProfileFields.length > 0) {
+              const opts = availableProfileFields
+                .map((af) => `<option value="${escapeHtml(af.id)}">${escapeHtml(af.display)}</option>`)
+                .join("");
+              valueHtml += `
+                <div class="teach-inline">
+                  <select class="teach-select">${opts}</select>
+                  <button type="button" class="btn btn-secondary btn-sm teach-btn" data-question="${escapeHtml(f.question)}">Teach Vector DB</button>
+                </div>
+              `;
+            }
+          }
 
           tr.innerHTML = `
             <td data-label="Page">${escapeHtml(String(f.page))}</td>
             <td data-label="Question">${escapeHtml(f.question)}${reqBadge}</td>
             <td data-label="Type"><span class="type-tag">${escapeHtml(f.input_type)}</span></td>
-            <td data-label="Matched">${valueText}</td>
+            <td data-label="Matched">${valueHtml}</td>
             <td data-label="Status"><span class="badge ${escapeHtml(f.status)}">${escapeHtml(f.status.replace("_", " "))}</span></td>
           `;
+
+          const teachBtn = tr.querySelector(".teach-btn");
+          if (teachBtn) {
+            teachBtn.addEventListener("click", async () => {
+              const sel = tr.querySelector(".teach-select");
+              teachBtn.disabled = true;
+              try {
+                const res = await fetch("/api/vector-learn", {
+                  method: "POST",
+                  headers: { "Content-Type": "application/json" },
+                  body: JSON.stringify({ question: teachBtn.dataset.question, field_id: sel.value }),
+                });
+                if (res.ok) {
+                  teachBtn.textContent = "Learned!";
+                  loadVectorStatus();
+                }
+              } finally {
+                teachBtn.disabled = false;
+              }
+            });
+          }
+
           reportTableBody.appendChild(tr);
         });
       }
@@ -833,10 +989,111 @@
       loadHistory();
     });
 
+    async function loadVectorStatus() {
+      try {
+        const res = await fetch("/api/vector-status");
+        if (!res.ok) return;
+        const data = await res.json();
+        const profCount = data.profile_vectors || 0;
+        const learnedCount = data.learned_vectors || 0;
+        availableProfileFields = data.available_fields || [];
+
+        navVectorCount.textContent = String(profCount + learnedCount);
+        document.getElementById("vecProfileCount").textContent = String(profCount);
+        document.getElementById("vecLearnedCount").textContent = String(learnedCount);
+        document.getElementById("vecEngineName").textContent = data.engine || "ChromaDB";
+
+        learnFieldSelect.innerHTML = availableProfileFields.length
+          ? availableProfileFields
+              .map((f) => `<option value="${escapeHtml(f.id)}">${escapeHtml(f.display)}</option>`)
+              .join("")
+          : `<option value="">Save profile fields first</option>`;
+
+        const mappings = data.learned_mappings || [];
+        if (mappings.length === 0) {
+          learnedMappingsContainer.innerHTML = `<div class="empty-state">No custom learned mappings yet. Teach ChromaDB from above or directly from any unmatched field in the Runner report.</div>`;
+        } else {
+          const rows = mappings
+            .map(
+              (m) => `
+              <tr>
+                <td data-label="Question">${escapeHtml(m.question)}</td>
+                <td data-label="Target Field"><strong>${escapeHtml(m.display)}</strong></td>
+                <td data-label="Action">
+                  <button type="button" class="btn btn-danger-ghost btn-sm del-vec-btn" data-id="${escapeHtml(m.id)}">Remove</button>
+                </td>
+              </tr>
+            `
+            )
+            .join("");
+          learnedMappingsContainer.innerHTML = `
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Form Question</th>
+                    <th>Mapped Profile Field</th>
+                    <th>Action</th>
+                  </tr>
+                </thead>
+                <tbody>${rows}</tbody>
+              </table>
+            </div>
+          `;
+          learnedMappingsContainer.querySelectorAll(".del-vec-btn").forEach((btn) => {
+            btn.addEventListener("click", async () => {
+              await fetch(`/api/vector-learn/${encodeURIComponent(btn.dataset.id)}`, { method: "DELETE" });
+              loadVectorStatus();
+            });
+          });
+        }
+      } catch (err) {
+        console.error("Failed to load vector status:", err);
+      }
+    }
+
+    vectorTestForm.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const q = vectorTestQuery.value.trim();
+      if (!q) return;
+      const res = await fetch("/api/vector-search", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ question: q }),
+      });
+      const data = await res.json();
+      vectorTestResult.style.display = "flex";
+      if (data.matched_key) {
+        vectorTestResult.className = "alert paused_for_review";
+        vectorTestResult.textContent = `Matched "${data.matched_key}" = "${data.matched_value}" via ${data.match_method} (${Math.round((data.confidence || 0) * 100)}% similarity)`;
+      } else {
+        vectorTestResult.className = "alert incomplete_required";
+        vectorTestResult.textContent = `No strong match found for "${q}". You can teach this phrasing to ChromaDB below.`;
+        learnQuestionInput.value = q;
+      }
+    });
+
+    vectorLearnForm.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const question = learnQuestionInput.value.trim();
+      const field_id = learnFieldSelect.value;
+      if (!question || !field_id) return;
+      const res = await fetch("/api/vector-learn", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ question, field_id }),
+      });
+      if (res.ok) {
+        learnQuestionInput.value = "";
+        loadVectorStatus();
+      }
+    });
+
     // Initialize
     navigateTo(pageFromPath(window.location.pathname), false);
     loadProfile();
     loadHistory();
+    loadVectorStatus();
     pollBrowserStatus();
     setInterval(pollBrowserStatus, 3000);
   </script>

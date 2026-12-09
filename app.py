@@ -12,7 +12,8 @@ from fastapi.responses import HTMLResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from filler import automator
+from filler import automator, build_profile_entries, hybrid_match_question
+from vector_store import vector_store
 
 BASE_DIR = Path(__file__).resolve().parent
 PROFILE_PATH = BASE_DIR / "profile.json"
@@ -65,6 +66,15 @@ class ProfilePayload(BaseModel):
 class AutofillRequest(BaseModel):
     url: str
     auto_submit: bool = False
+
+
+class VectorLearnRequest(BaseModel):
+    question: str
+    field_id: str
+
+
+class VectorSearchRequest(BaseModel):
+    question: str
 
 
 def load_profile() -> dict[str, Any]:
@@ -136,6 +146,7 @@ app.mount("/static", StaticFiles(directory=str(STATIC_DIR)), name="static")
 @app.get("/", response_class=HTMLResponse)
 @app.get("/profile", response_class=HTMLResponse)
 @app.get("/history", response_class=HTMLResponse)
+@app.get("/vectors", response_class=HTMLResponse)
 async def serve_dashboard() -> HTMLResponse:
     index_path = TEMPLATES_DIR / "index.html"
     if not index_path.exists():
@@ -179,7 +190,66 @@ async def get_profile() -> dict[str, Any]:
 @app.post("/api/profile")
 async def update_profile(payload: ProfilePayload) -> dict[str, Any]:
     saved = save_profile(payload.model_dump())
-    return {"message": "Profile saved to profile.json", "profile": saved}
+    entries = build_profile_entries(saved)
+    indexed_count = await asyncio.to_thread(vector_store.sync_profile, entries)
+    return {
+        "message": f"Profile saved to profile.json ({indexed_count} vector embeddings synced)",
+        "profile": saved,
+        "indexed_vectors": indexed_count,
+    }
+
+
+@app.get("/api/vector-status")
+async def get_vector_status() -> dict[str, Any]:
+    profile = load_profile()
+    entries = build_profile_entries(profile)
+    if vector_store.get_status()["profile_vectors"] == 0 and entries:
+        await asyncio.to_thread(vector_store.sync_profile, entries)
+    status = await asyncio.to_thread(vector_store.get_status)
+    status["available_fields"] = [
+        {"id": e["id"], "display": e["display"]} for e in entries
+    ]
+    return status
+
+
+@app.post("/api/vector-learn")
+async def learn_vector_mapping(request: VectorLearnRequest) -> dict[str, Any]:
+    question = request.question.strip()
+    if not question:
+        raise HTTPException(status_code=400, detail="Question text is required.")
+    entries = build_profile_entries(load_profile())
+    target = next((e for e in entries if str(e["id"]) == request.field_id), None)
+    if target is None:
+        raise HTTPException(status_code=400, detail="Selected profile field has no saved value yet.")
+    mapping = await asyncio.to_thread(
+        vector_store.learn_mapping, question, str(target["id"]), str(target["display"])
+    )
+    return {"message": f"Taught Vector DB: '{question}' -> {target['display']}", "mapping": mapping}
+
+
+@app.delete("/api/vector-learn/{mapping_id}")
+async def remove_vector_mapping(mapping_id: str) -> dict[str, Any]:
+    removed = await asyncio.to_thread(vector_store.delete_learned_mapping, mapping_id)
+    if not removed:
+        raise HTTPException(status_code=404, detail="Learned mapping not found.")
+    return {"message": "Learned mapping deleted"}
+
+
+@app.post("/api/vector-search")
+async def test_vector_search(request: VectorSearchRequest) -> dict[str, Any]:
+    question = request.question.strip()
+    if not question:
+        raise HTTPException(status_code=400, detail="Enter a sample question to test.")
+    entries = build_profile_entries(load_profile())
+    await asyncio.to_thread(vector_store.sync_profile, entries)
+    key, value, score, method = await asyncio.to_thread(hybrid_match_question, question, entries)
+    return {
+        "question": question,
+        "matched_key": key,
+        "matched_value": value,
+        "confidence": score,
+        "match_method": method or "unmatched",
+    }
 
 
 @app.get("/api/browser-status")

@@ -11,6 +11,8 @@ from typing import Any
 
 from playwright.sync_api import Locator, Page, TimeoutError as PlaywrightTimeoutError, sync_playwright
 
+from vector_store import ProfileVectorStore, vector_store
+
 BROWSER_DATA_DIR = Path(__file__).resolve().parent / ".browser_profile"
 
 STOP_WORDS = {
@@ -307,6 +309,8 @@ class FieldLog:
     input_type: str
     matched_key: str | None = None
     filled_value: str | None = None
+    match_method: str = ""  # keyword | vector | learned_vector
+    confidence: float = 0.0
     status: str = "unmatched"  # filled | unmatched | failed | already_filled
     note: str = ""
 
@@ -477,6 +481,31 @@ def match_question_to_profile(
     return best_entry["display"], best_entry["value"], round(min(best_score, 1.0), 3)
 
 
+def hybrid_match_question(
+    question_label: str,
+    entries: list[dict[str, Any]],
+    vs: ProfileVectorStore = vector_store,
+) -> tuple[str | None, str | None, float, str]:
+    """Combine exact/fuzzy keyword matching with ChromaDB semantic vector search."""
+    kw_key, kw_val, kw_score = match_question_to_profile(question_label, entries)
+    vec_key, vec_val, vec_score, vec_method = vs.query_match(question_label, entries)
+
+    # User-taught learned vector mappings take priority
+    if vec_method == "learned_vector" and vec_val:
+        return vec_key, vec_val, vec_score, vec_method
+
+    if kw_val and kw_score >= 0.80:
+        return kw_key, kw_val, kw_score, "keyword"
+
+    if vec_val:
+        return vec_key, vec_val, vec_score, vec_method
+
+    if kw_val:
+        return kw_key, kw_val, kw_score, "keyword"
+
+    return None, None, 0.0, ""
+
+
 def find_best_option_indices(
     target_value: str, option_labels: list[str], multi: bool = False
 ) -> list[int]:
@@ -622,6 +651,7 @@ class GoogleFormAutomator:
     ) -> None:
         BROWSER_DATA_DIR.mkdir(parents=True, exist_ok=True)
         entries = build_profile_entries(profile)
+        vector_store.sync_profile(entries)
         field_logs: list[FieldLog] = []
         pages_processed = 0
         report_sent = False
@@ -953,13 +983,15 @@ class GoogleFormAutomator:
             clean_title = raw_title.replace("*", "").strip()
             input_type = self._detect_input_type(item)
 
-            matched_key, matched_value, _score = match_question_to_profile(clean_title, entries)
+            matched_key, matched_value, score, match_method = hybrid_match_question(clean_title, entries)
             log = FieldLog(
                 page=page_num,
                 question=clean_title,
                 required=is_required,
                 input_type=input_type,
                 matched_key=matched_key,
+                match_method=match_method,
+                confidence=score,
             )
 
             if not matched_value or input_type == "unknown":

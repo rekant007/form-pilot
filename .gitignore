@@ -4,10 +4,11 @@ __pycache__/
 *.py[cod]
 *.egg-info/
 
-# Personal data & browser session (do not commit!)
+# Personal data, vector store & browser session (do not commit!)
 profile.json
 history.json
 .browser_profile/
+.chroma_db/
 
 # Environment & IDE files
 .env

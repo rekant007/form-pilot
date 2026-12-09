@@ -4,9 +4,9 @@ A local full-stack Python web application built with **FastAPI** and **Playwrigh
 
 ## Features
 
-- **Multi-Page Responsive Workspace:** Sidebar navigation (with mobile slide-over drawer and bottom tab bar) across **Auto-Fill Runner**, **Personal Profile**, and **Run History**.
+- **Multi-Page Responsive Workspace:** Sidebar navigation (with mobile slide-over drawer and bottom tab bar) across **Auto-Fill Runner**, **Personal Profile**, **Run History**, and **Vector DB**.
 - **Persistent Local Profile (`profile.json`):** Save standard details (Full Name, Email, Phone Number, City, College/Company Name, Roll Number/ID, Course/Degree, Branch/Department, Semester, Section, Bus Route, LinkedIn, GitHub, Portfolio) plus unlimited dynamic **Custom Key-Value Pairs** (e.g., `CGPA`, `Graduation Year`, `Gender`).
-- **Smart Fuzzy & Keyword Matching:** Matches form question labels (e.g., `"Your Full Name"`, `"Candidate Name"`, `"Contact No"`, `"Mobile"`, `"Course"`, `"Bus Route"`) against your profile keys and custom fields, including automatic `First Name` / `Last Name` splitting.
+- **Hybrid Keyword + ChromaDB Vector Matching:** Combines keyword/fuzzy matching with a persistent **ChromaDB** vector store (`.chroma_db/`) of 384-dim embeddings so paraphrased questions (e.g., `"Where do you currently pursue your studies?"` -> `College/Company Name`) match semantically, and lets you teach custom question-to-field mappings directly from the UI.
 - **Full Input Support:** Handles short-answer text inputs, paragraph textareas, radio buttons, checkboxes, and Google Forms ARIA dropdowns.
 - **Multi-Page Forms & Flexible Submission:** Advances via **Next** when required fields on the current page are filled, pauses on the final page for review (**Fill Only**) with a **Submit Form Now** button right on the dashboard, or submits automatically (**Auto-Submit**).
 - **Run History & Persistent Browser Session:** Tracks recent runs in `history.json` for 1-click URL reloading, and uses `.browser_profile` so Google Sign-In sessions are remembered across runs.
@@ -15,14 +15,15 @@ A local full-stack Python web application built with **FastAPI** and **Playwrigh
 
 ```text
 .
-├── app.py               # FastAPI server and API endpoints (/api/profile, /api/autofill, /api/history)
-├── filler.py            # Playwright Chromium automation and smart field matching
+├── app.py               # FastAPI server and API endpoints (/api/profile, /api/autofill, /api/history, /api/vector-*)
+├── filler.py            # Playwright Chromium automation and hybrid field matching
+├── vector_store.py      # ChromaDB persistent vector database and local semantic embeddings
 ├── templates/
 │   └── index.html       # Multi-page responsive dashboard UI
 ├── static/
 │   └── style.css        # Responsive layout and styling
-├── requirements.txt     # Python dependencies
-├── .gitignore           # Excludes .venv, profile.json, history.json, and .browser_profile
+├── requirements.txt     # Python dependencies (fastapi, uvicorn, playwright, chromadb)
+├── .gitignore           # Excludes .venv, .chroma_db, profile.json, history.json, and .browser_profile
 └── README.md
 ```
 
