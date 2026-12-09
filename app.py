@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 from datetime import datetime
 from pathlib import Path
 from typing import Any
@@ -12,12 +13,13 @@ from fastapi.responses import HTMLResponse
 from fastapi.staticfiles import StaticFiles
 from pydantic import BaseModel, Field
 
-from filler import automator, build_profile_entries, hybrid_match_question
-from vector_store import vector_store
+from filler import HAS_PLAYWRIGHT, automator, build_profile_entries, hybrid_match_question
+from vector_store import get_runtime_data_dir, vector_store
 
 BASE_DIR = Path(__file__).resolve().parent
-PROFILE_PATH = BASE_DIR / "profile.json"
-HISTORY_PATH = BASE_DIR / "history.json"
+DATA_DIR = get_runtime_data_dir()
+PROFILE_PATH = DATA_DIR / "profile.json"
+HISTORY_PATH = DATA_DIR / "history.json"
 TEMPLATES_DIR = BASE_DIR / "templates"
 STATIC_DIR = BASE_DIR / "static"
 
@@ -66,15 +68,18 @@ class ProfilePayload(BaseModel):
 class AutofillRequest(BaseModel):
     url: str
     auto_submit: bool = False
+    profile: dict[str, Any] | None = None
 
 
 class VectorLearnRequest(BaseModel):
     question: str
     field_id: str
+    profile: dict[str, Any] | None = None
 
 
 class VectorSearchRequest(BaseModel):
     question: str
+    profile: dict[str, Any] | None = None
 
 
 def load_profile() -> dict[str, Any]:
@@ -212,12 +217,23 @@ async def get_vector_status() -> dict[str, Any]:
     return status
 
 
+@app.get("/api/health")
+async def health_check() -> dict[str, Any]:
+    is_cloud = bool(os.environ.get("VERCEL") or os.environ.get("AWS_LAMBDA_FUNCTION_NAME") or not HAS_PLAYWRIGHT)
+    return {
+        "ok": True,
+        "runtime_mode": "cloud_prefill" if is_cloud else "local_playwright",
+        "vector_engine": vector_store.engine_name,
+    }
+
+
 @app.post("/api/vector-learn")
 async def learn_vector_mapping(request: VectorLearnRequest) -> dict[str, Any]:
     question = request.question.strip()
     if not question:
         raise HTTPException(status_code=400, detail="Question text is required.")
-    entries = build_profile_entries(load_profile())
+    profile = save_profile(request.profile) if request.profile else load_profile()
+    entries = build_profile_entries(profile)
     target = next((e for e in entries if str(e["id"]) == request.field_id), None)
     if target is None:
         raise HTTPException(status_code=400, detail="Selected profile field has no saved value yet.")
@@ -240,7 +256,8 @@ async def test_vector_search(request: VectorSearchRequest) -> dict[str, Any]:
     question = request.question.strip()
     if not question:
         raise HTTPException(status_code=400, detail="Enter a sample question to test.")
-    entries = build_profile_entries(load_profile())
+    profile = save_profile(request.profile) if request.profile else load_profile()
+    entries = build_profile_entries(profile)
     await asyncio.to_thread(vector_store.sync_profile, entries)
     key, value, score, method = await asyncio.to_thread(hybrid_match_question, question, entries)
     return {
@@ -278,7 +295,7 @@ async def close_browser() -> dict[str, Any]:
 @app.post("/api/autofill")
 async def run_autofill(request: AutofillRequest) -> dict[str, Any]:
     url = validate_google_form_url(request.url)
-    profile = load_profile()
+    profile = save_profile(request.profile) if request.profile else load_profile()
 
     has_any_data = any(
         bool(str(profile.get(k, "")).strip())

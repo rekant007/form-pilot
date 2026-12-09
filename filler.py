@@ -1,19 +1,32 @@
 from __future__ import annotations
 
+import json
 import os
 import queue
 import re
 import threading
+import urllib.error
+import urllib.parse
+import urllib.request
 from dataclasses import asdict, dataclass, field
 from difflib import SequenceMatcher
 from pathlib import Path
 from typing import Any
 
-from playwright.sync_api import Locator, Page, TimeoutError as PlaywrightTimeoutError, sync_playwright
+try:
+    from playwright.sync_api import Locator, Page, TimeoutError as PlaywrightTimeoutError, sync_playwright
 
-from vector_store import ProfileVectorStore, vector_store
+    HAS_PLAYWRIGHT = True
+except ImportError:
+    Locator = Any  # type: ignore[misc,assignment]
+    Page = Any  # type: ignore[misc,assignment]
+    PlaywrightTimeoutError = TimeoutError  # type: ignore[misc,assignment]
+    sync_playwright = None  # type: ignore[assignment]
+    HAS_PLAYWRIGHT = False
 
-BROWSER_DATA_DIR = Path(__file__).resolve().parent / ".browser_profile"
+from vector_store import ProfileVectorStore, get_runtime_data_dir, vector_store
+
+BROWSER_DATA_DIR = get_runtime_data_dir() / ".browser_profile"
 
 STOP_WORDS = {
     "your",
@@ -326,6 +339,8 @@ class AutofillReport:
     filled_count: int = 0
     unmatched_count: int = 0
     browser_open: bool = False
+    mode: str = "playwright"  # playwright | cloud_prefill
+    prefill_url: str = ""
     fields: list[dict[str, Any]] = field(default_factory=list)
 
     def to_dict(self) -> dict[str, Any]:
@@ -618,8 +633,11 @@ class GoogleFormAutomator:
             }
 
     def run_autofill(self, url: str, profile: dict[str, Any], auto_submit: bool = False) -> AutofillReport:
-        """Launch Chromium, fill the Google Form, and return a structured report."""
+        """Launch Chromium locally, or run Cloud Pre-Fill fallback in serverless environments."""
         self.close_active_session()
+
+        if os.environ.get("VERCEL") or os.environ.get("AWS_LAMBDA_FUNCTION_NAME") or not HAS_PLAYWRIGHT or sync_playwright is None:
+            return self._run_http_cloud_autofill(url, profile, auto_submit)
 
         result_queue: queue.Queue[AutofillReport] = queue.Queue(maxsize=1)
         stop_event = threading.Event()
@@ -638,7 +656,262 @@ class GoogleFormAutomator:
 
         thread.start()
         report = result_queue.get()
+
+        # If Playwright Chromium isn't installed in this environment, fall back to Cloud Pre-Fill
+        if report.status == "error" and (
+            "Executable doesn't exist" in report.message or "Missing X server" in report.message
+        ):
+            return self._run_http_cloud_autofill(url, profile, auto_submit)
         return report
+
+    def _run_http_cloud_autofill(
+        self, url: str, profile: dict[str, Any], auto_submit: bool = False
+    ) -> AutofillReport:
+        """Serverless-friendly Google Form parser + matcher generating a pre-filled URL or HTTP submit."""
+        entries = build_profile_entries(profile)
+        vector_store.sync_profile(entries)
+        field_logs: list[FieldLog] = []
+
+        try:
+            req = urllib.request.Request(
+                url,
+                headers={
+                    "User-Agent": (
+                        "Mozilla/5.0 (Windows NT 10.0; Win64; x64) "
+                        "AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36"
+                    )
+                },
+            )
+            with urllib.request.urlopen(req, timeout=20) as resp:
+                final_url = resp.geturl()
+                html = resp.read().decode("utf-8", errors="replace")
+        except Exception as exc:
+            return self._build_report(
+                status="error",
+                message=f"Could not fetch Google Form: {exc}",
+                url=url,
+                auto_submit=auto_submit,
+                pages_processed=0,
+                field_logs=field_logs,
+                browser_open=False,
+                mode="cloud_prefill",
+            )
+
+        if self._is_google_login(final_url):
+            return self._build_report(
+                status="needs_login",
+                message=(
+                    "This Google Form requires Google Sign-In. Open it directly in your browser or run "
+                    "FormPilot locally with Playwright Chromium to sign in visually."
+                ),
+                url=final_url,
+                auto_submit=auto_submit,
+                pages_processed=0,
+                field_logs=field_logs,
+                browser_open=False,
+                mode="cloud_prefill",
+                prefill_url=final_url,
+            )
+
+        marker = "FB_PUBLIC_LOAD_DATA_"
+        marker_idx = html.find(marker)
+        if marker_idx == -1:
+            return self._build_report(
+                status="error",
+                message="Could not parse Google Form questions from the page. Make sure the link is a valid public Google Form.",
+                url=final_url,
+                auto_submit=auto_submit,
+                pages_processed=0,
+                field_logs=field_logs,
+                browser_open=False,
+                mode="cloud_prefill",
+            )
+
+        try:
+            arr_start = html.index("[", marker_idx)
+            form_data, _ = json.JSONDecoder().raw_decode(html[arr_start:])
+        except Exception as exc:
+            return self._build_report(
+                status="error",
+                message=f"Failed to decode Google Form schema: {exc}",
+                url=final_url,
+                auto_submit=auto_submit,
+                pages_processed=0,
+                field_logs=field_logs,
+                browser_open=False,
+                mode="cloud_prefill",
+            )
+
+        raw_items = (
+            form_data[1][1]
+            if isinstance(form_data, list)
+            and len(form_data) > 1
+            and isinstance(form_data[1], list)
+            and len(form_data[1]) > 1
+            and isinstance(form_data[1][1], list)
+            else []
+        )
+
+        type_map = {
+            0: "text",
+            1: "textarea",
+            2: "radio",
+            3: "dropdown",
+            4: "checkbox",
+            5: "radio",
+            9: "date",
+            10: "time",
+        }
+
+        page_num = 1
+        query_params: list[tuple[str, str]] = []
+        missing_required: list[str] = []
+
+        for item in raw_items:
+            if not isinstance(item, list) or len(item) < 4:
+                continue
+            q_type = item[3]
+            if q_type == 8:
+                page_num += 1
+                continue
+
+            title = str(item[1] or "").strip()
+            if not title:
+                continue
+
+            slots = item[4] if len(item) > 4 and isinstance(item[4], list) else []
+            if not slots or not isinstance(slots[0], list):
+                continue
+
+            slot = slots[0]
+            entry_id = slot[0]
+            raw_opts = slot[1] if len(slot) > 1 and isinstance(slot[1], list) else []
+            is_required = bool(slot[2]) if len(slot) > 2 else False
+            input_type = type_map.get(q_type, "unknown")
+            option_labels = [
+                str(opt[0]).strip()
+                for opt in raw_opts
+                if isinstance(opt, list) and len(opt) > 0 and opt[0] is not None and str(opt[0]).strip()
+            ]
+
+            matched_key, matched_value, score, match_method = hybrid_match_question(title, entries)
+            log = FieldLog(
+                page=page_num,
+                question=title,
+                required=is_required,
+                input_type=input_type,
+                matched_key=matched_key,
+                match_method=match_method,
+                confidence=score,
+            )
+
+            if not matched_value or input_type == "unknown":
+                log.status = "unmatched"
+                log.note = "No matching profile field found" if not matched_value else "Unsupported input type"
+                if is_required:
+                    missing_required.append(title)
+                field_logs.append(log)
+                continue
+
+            if input_type in {"radio", "dropdown"} and option_labels:
+                indices = find_best_option_indices(matched_value, option_labels, multi=False)
+                if indices:
+                    chosen = option_labels[indices[0]]
+                    log.status = "filled"
+                    log.filled_value = chosen
+                    log.note = f"Matched option '{chosen}'"
+                    query_params.append((f"entry.{entry_id}", chosen))
+                else:
+                    log.status = "failed"
+                    log.note = f"No option matched '{matched_value}'"
+                    if is_required:
+                        missing_required.append(title)
+            elif input_type == "checkbox" and option_labels:
+                indices = find_best_option_indices(matched_value, option_labels, multi=True)
+                if indices:
+                    chosen_list = [option_labels[i] for i in indices]
+                    log.status = "filled"
+                    log.filled_value = ", ".join(chosen_list)
+                    log.note = f"Checked {log.filled_value}"
+                    for chosen in chosen_list:
+                        query_params.append((f"entry.{entry_id}", chosen))
+                else:
+                    log.status = "failed"
+                    log.note = f"No checkbox option matched '{matched_value}'"
+                    if is_required:
+                        missing_required.append(title)
+            else:
+                log.status = "filled"
+                log.filled_value = matched_value
+                query_params.append((f"entry.{entry_id}", matched_value))
+
+            field_logs.append(log)
+
+        base_form_url = final_url.split("?")[0]
+        if base_form_url.endswith("/formResponse"):
+            base_form_url = base_form_url[: -len("/formResponse")] + "/viewform"
+
+        prefill_qs = urllib.parse.urlencode([("usp", "pp_url"), *query_params])
+        prefill_url = f"{base_form_url}?{prefill_qs}" if query_params else base_form_url
+
+        if auto_submit and not missing_required and query_params:
+            submit_url = base_form_url.replace("/viewform", "/formResponse")
+            post_pairs = list(query_params)
+            if page_num > 1:
+                post_pairs.append(("pageHistory", ",".join(str(i) for i in range(page_num))))
+            try:
+                post_req = urllib.request.Request(
+                    submit_url,
+                    data=urllib.parse.urlencode(post_pairs).encode("utf-8"),
+                    headers={
+                        "Content-Type": "application/x-www-form-urlencoded",
+                        "User-Agent": "Mozilla/5.0",
+                    },
+                    method="POST",
+                )
+                with urllib.request.urlopen(post_req, timeout=20) as resp:
+                    resp_body = resp.read().decode("utf-8", errors="replace").lower()
+                    if "your response has been recorded" in resp_body or "formresponse" in resp.geturl().lower():
+                        return self._build_report(
+                            status="submitted",
+                            message="Form submitted automatically via Cloud Mode! Response recorded.",
+                            url=final_url,
+                            auto_submit=auto_submit,
+                            pages_processed=page_num,
+                            field_logs=field_logs,
+                            browser_open=False,
+                            mode="cloud_prefill",
+                            prefill_url=prefill_url,
+                        )
+            except Exception:
+                pass
+
+        filled_count = sum(1 for f in field_logs if f.status == "filled")
+        if missing_required:
+            status = "incomplete_required"
+            msg = (
+                f"Prepared pre-filled Google Form ({filled_count} field(s) matched across {page_num} page(s)). "
+                f"Required field(s) need your input: {', '.join(missing_required[:3])}. "
+                "Click 'Open Pre-Filled Form' to review and submit."
+            )
+        else:
+            status = "paused_for_review"
+            msg = (
+                f"Prepared pre-filled Google Form ({filled_count} field(s) matched across {page_num} page(s)). "
+                "Click 'Open Pre-Filled Form' to open it in your browser with answers filled in."
+            )
+
+        return self._build_report(
+            status=status,
+            message=msg,
+            url=final_url,
+            auto_submit=auto_submit,
+            pages_processed=page_num,
+            field_logs=field_logs,
+            browser_open=False,
+            mode="cloud_prefill",
+            prefill_url=prefill_url,
+        )
 
     def _execute_in_thread(
         self,
@@ -1149,6 +1422,8 @@ class GoogleFormAutomator:
         pages_processed: int,
         field_logs: list[FieldLog],
         browser_open: bool,
+        mode: str = "playwright",
+        prefill_url: str = "",
     ) -> AutofillReport:
         filled_count = sum(1 for f in field_logs if f.status == "filled")
         unmatched_count = sum(1 for f in field_logs if f.status in {"unmatched", "failed"})
@@ -1162,6 +1437,8 @@ class GoogleFormAutomator:
             filled_count=filled_count,
             unmatched_count=unmatched_count,
             browser_open=browser_open,
+            mode=mode,
+            prefill_url=prefill_url,
             fields=[asdict(f) for f in field_logs],
         )
 

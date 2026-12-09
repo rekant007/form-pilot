@@ -37,9 +37,9 @@ A local full-stack Python web application built with **FastAPI** and **Playwrigh
    .\.venv\Scripts\Activate.ps1
    ```
 
-2. **Install Python dependencies (`fastapi`, `uvicorn`, `playwright`):**
+2. **Install Python dependencies (`fastapi`, `uvicorn`, `playwright` — or `requirements-local.txt` to also include ChromaDB):**
    ```powershell
-   pip install -r requirements.txt
+   pip install -r requirements-local.txt
    ```
 
 3. **Install Playwright Chromium browser:**

@@ -154,6 +154,9 @@
                 <button type="button" id="submitActiveBtn" class="btn btn-success" style="display: none;">
                   Submit Form Now
                 </button>
+                <a id="openPrefillBtn" href="#" target="_blank" rel="noopener noreferrer" class="btn btn-success" style="display: none;">
+                  Open Pre-Filled Form
+                </a>
               </div>
             </form>
           </div>
@@ -521,6 +524,7 @@
     const autofillForm = document.getElementById("autofillForm");
     const runAutofillBtn = document.getElementById("runAutofillBtn");
     const submitActiveBtn = document.getElementById("submitActiveBtn");
+    const openPrefillBtn = document.getElementById("openPrefillBtn");
     const sidebarSubmitBtn = document.getElementById("sidebarSubmitBtn");
     const formUrlInput = document.getElementById("formUrl");
 
@@ -669,23 +673,57 @@
       return payload;
     }
 
+    const LOCAL_PROFILE_KEY = "formpilot_profile_v1";
+
+    function applyProfileToInputs(profile) {
+      for (const key of STANDARD_KEYS) {
+        document.getElementById(key).value = profile[key] || "";
+      }
+      customFieldsList.innerHTML = "";
+      const custom = profile.custom_fields || [];
+      if (custom.length === 0) {
+        renderEmptyCustomHint();
+      } else {
+        custom.forEach((item) => addCustomRow(item.key || "", item.value || ""));
+      }
+      updateProfileCounts(profile);
+    }
+
+    function hasProfileData(profile) {
+      if (!profile) return false;
+      const hasStd = STANDARD_KEYS.some((k) => String(profile[k] || "").trim().length > 0);
+      const hasCust = (profile.custom_fields || []).some(
+        (c) => String(c.key || "").trim() && String(c.value || "").trim()
+      );
+      return hasStd || hasCust;
+    }
+
     async function loadProfile() {
       try {
         const res = await fetch("/api/profile");
-        if (!res.ok) return;
-        const data = await res.json();
-        const profile = data.profile || {};
-        for (const key of STANDARD_KEYS) {
-          document.getElementById(key).value = profile[key] || "";
+        const data = res.ok ? await res.json() : {};
+        const serverProfile = data.profile || {};
+        if (hasProfileData(serverProfile)) {
+          localStorage.setItem(LOCAL_PROFILE_KEY, JSON.stringify(serverProfile));
+          applyProfileToInputs(serverProfile);
+          return;
         }
-        customFieldsList.innerHTML = "";
-        const custom = profile.custom_fields || [];
-        if (custom.length === 0) {
-          renderEmptyCustomHint();
-        } else {
-          custom.forEach((item) => addCustomRow(item.key || "", item.value || ""));
+        // Fallback to browser localStorage if serverless container cold-started
+        const cachedRaw = localStorage.getItem(LOCAL_PROFILE_KEY);
+        if (cachedRaw) {
+          const cached = JSON.parse(cachedRaw);
+          if (hasProfileData(cached)) {
+            applyProfileToInputs(cached);
+            await fetch("/api/profile", {
+              method: "POST",
+              headers: { "Content-Type": "application/json" },
+              body: JSON.stringify(cached),
+            });
+            loadVectorStatus();
+            return;
+          }
         }
-        updateProfileCounts(profile);
+        applyProfileToInputs(serverProfile);
       } catch (err) {
         console.error("Failed to load profile:", err);
       }
@@ -695,6 +733,7 @@
       saveProfileBtn.disabled = true;
       try {
         const payload = collectProfilePayload();
+        localStorage.setItem(LOCAL_PROFILE_KEY, JSON.stringify(payload));
         const res = await fetch("/api/profile", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
@@ -807,7 +846,11 @@
                 const res = await fetch("/api/vector-learn", {
                   method: "POST",
                   headers: { "Content-Type": "application/json" },
-                  body: JSON.stringify({ question: teachBtn.dataset.question, field_id: sel.value }),
+                  body: JSON.stringify({
+                    question: teachBtn.dataset.question,
+                    field_id: sel.value,
+                    profile: collectProfilePayload(),
+                  }),
                 });
                 if (res.ok) {
                   teachBtn.textContent = "Learned!";
@@ -821,6 +864,13 @@
 
           reportTableBody.appendChild(tr);
         });
+      }
+
+      if (report.prefill_url) {
+        openPrefillBtn.href = report.prefill_url;
+        openPrefillBtn.style.display = "inline-flex";
+      } else {
+        openPrefillBtn.style.display = "none";
       }
 
       const canSubmitNow = Boolean(report.browser_open) && ["paused_for_review", "incomplete_required"].includes(report.status);
@@ -926,17 +976,19 @@
       const mode = document.querySelector('input[name="submitMode"]:checked').value;
       const autoSubmit = mode === "auto_submit";
 
+      const profilePayload = collectProfilePayload();
       const saved = await persistProfile();
       if (!saved) return;
 
       runAutofillBtn.disabled = true;
-      runAutofillBtn.innerHTML = `<span class="spinner"></span> Running Chromium Auto-Fill...`;
+      openPrefillBtn.style.display = "none";
+      runAutofillBtn.innerHTML = `<span class="spinner"></span> Running Auto-Fill...`;
 
       try {
         const res = await fetch("/api/autofill", {
           method: "POST",
           headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ url, auto_submit: autoSubmit }),
+          body: JSON.stringify({ url, auto_submit: autoSubmit, profile: profilePayload }),
         });
         const data = await res.json();
         if (!res.ok) {
@@ -967,7 +1019,7 @@
         });
       } finally {
         runAutofillBtn.disabled = false;
-        runAutofillBtn.textContent = "Launch Chromium & Auto-Fill";
+        runAutofillBtn.textContent = isCloudMode ? "Generate Pre-Filled Form" : "Launch Chromium & Auto-Fill";
       }
     });
 
@@ -1059,7 +1111,7 @@
       const res = await fetch("/api/vector-search", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ question: q }),
+        body: JSON.stringify({ question: q, profile: collectProfilePayload() }),
       });
       const data = await res.json();
       vectorTestResult.style.display = "flex";
@@ -1081,7 +1133,7 @@
       const res = await fetch("/api/vector-learn", {
         method: "POST",
         headers: { "Content-Type": "application/json" },
-        body: JSON.stringify({ question, field_id }),
+        body: JSON.stringify({ question, field_id, profile: collectProfilePayload() }),
       });
       if (res.ok) {
         learnQuestionInput.value = "";
@@ -1089,7 +1141,19 @@
       }
     });
 
+    let isCloudMode = false;
+
     // Initialize
+    fetch("/api/health")
+      .then((r) => (r.ok ? r.json() : null))
+      .then((info) => {
+        if (info && info.runtime_mode === "cloud_prefill") {
+          isCloudMode = true;
+          runAutofillBtn.textContent = "Generate Pre-Filled Form";
+        }
+      })
+      .catch(() => {});
+
     navigateTo(pageFromPath(window.location.pathname), false);
     loadProfile();
     loadHistory();

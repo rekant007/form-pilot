@@ -1,15 +1,49 @@
 from __future__ import annotations
 
 import hashlib
+import json
+import math
+import os
 import re
+import sqlite3
+import tempfile
 from pathlib import Path
 from typing import Any
 
-import chromadb
-import numpy as np
-from chromadb.api.types import Documents, EmbeddingFunction, Embeddings
+try:
+    import chromadb
+    from chromadb.api.types import Documents, EmbeddingFunction, Embeddings
 
-CHROMA_DIR = Path(__file__).resolve().parent / ".chroma_db"
+    HAS_CHROMADB = True
+except ImportError:
+    chromadb = None  # type: ignore[assignment]
+    Documents = list[str]  # type: ignore[misc,assignment]
+    Embeddings = list[list[float]]  # type: ignore[misc,assignment]
+    EmbeddingFunction = object  # type: ignore[misc,assignment]
+    HAS_CHROMADB = False
+
+
+def get_runtime_data_dir() -> Path:
+    """Return a writable directory for runtime storage (local project dir or /tmp on Vercel)."""
+    base_dir = Path(__file__).resolve().parent
+    if os.environ.get("VERCEL") or os.environ.get("AWS_LAMBDA_FUNCTION_NAME"):
+        tmp_dir = Path(tempfile.gettempdir()) / "formpilot_data"
+        tmp_dir.mkdir(parents=True, exist_ok=True)
+        return tmp_dir
+    try:
+        test_file = base_dir / ".write_test"
+        test_file.touch(exist_ok=True)
+        test_file.unlink(missing_ok=True)
+        return base_dir
+    except OSError:
+        tmp_dir = Path(tempfile.gettempdir()) / "formpilot_data"
+        tmp_dir.mkdir(parents=True, exist_ok=True)
+        return tmp_dir
+
+
+DATA_DIR = get_runtime_data_dir()
+CHROMA_DIR = DATA_DIR / ".chroma_db"
+SQLITE_VEC_PATH = DATA_DIR / "vectors.sqlite3"
 
 # Semantic concept clusters used to enrich local dense embeddings (zero external model download)
 SEMANTIC_CLUSTERS: list[tuple[str, set[str]]] = [
@@ -34,7 +68,6 @@ SEMANTIC_CLUSTERS: list[tuple[str, set[str]]] = [
     ("gender", {"gender", "sex", "pronouns"}),
 ]
 
-# Extra descriptive context indexed per standard field so paraphrased questions match well
 FIELD_SEMANTIC_DESCRIPTIONS: dict[str, str] = {
     "full_name": "Full Name of candidate, student, applicant, participant, your complete name",
     "first_name": "First Name, given name, forename",
@@ -76,8 +109,12 @@ def _tokenize(text: str) -> list[str]:
     return [t for t in cleaned.split() if t]
 
 
-class LocalSemanticEmbeddingFunction(EmbeddingFunction[Documents]):
-    """Fast, offline 384-dim dense semantic + lexical embeddings for ChromaDB."""
+def _cosine_similarity(a: list[float], b: list[float]) -> float:
+    return sum(x * y for x, y in zip(a, b))
+
+
+class LocalSemanticEmbeddingFunction(EmbeddingFunction):  # type: ignore[misc]
+    """Fast, offline 384-dim dense semantic + lexical embeddings (zero numpy/model-download required)."""
 
     def __init__(self, dim: int = 384) -> None:
         self.dim = dim
@@ -95,7 +132,7 @@ class LocalSemanticEmbeddingFunction(EmbeddingFunction[Documents]):
     def build_from_config(cls, config: dict[str, Any]) -> LocalSemanticEmbeddingFunction:
         return cls(dim=int(config.get("dim", 384)))
 
-    def _hash_into(self, vec: np.ndarray, key: str, weight: float, start: int, span: int) -> None:
+    def _hash_into(self, vec: list[float], key: str, weight: float, start: int, span: int) -> None:
         digest = hashlib.blake2b(key.encode("utf-8"), digest_size=8).digest()
         h = int.from_bytes(digest, "little")
         idx = start + (h % span)
@@ -103,14 +140,13 @@ class LocalSemanticEmbeddingFunction(EmbeddingFunction[Documents]):
         vec[idx] += sign * weight
 
     def _embed_one(self, text: str) -> list[float]:
-        vec = np.zeros(self.dim, dtype=np.float32)
+        vec = [0.0] * self.dim
         raw_tokens = _tokenize(text)
         tokens = [t for t in raw_tokens if t not in QUERY_STOP_WORDS] or raw_tokens
         if not tokens:
             vec[0] = 1.0
-            return vec.tolist()
+            return vec
 
-        # 1. Word unigrams & bigrams into lexical subspace
         for tok in tokens:
             self._hash_into(vec, f"w:{tok}", 1.1, 0, self.lexical_dim)
             if len(tok) >= 4:
@@ -120,7 +156,6 @@ class LocalSemanticEmbeddingFunction(EmbeddingFunction[Documents]):
         for i in range(len(tokens) - 1):
             self._hash_into(vec, f"b:{tokens[i]}_{tokens[i+1]}", 0.8, 0, self.lexical_dim)
 
-        # 2. Semantic concept clusters into concept subspace
         token_set = set(tokens)
         for cluster_idx, (_cluster_name, vocab) in enumerate(SEMANTIC_CLUSTERS):
             hits = len(token_set & vocab)
@@ -129,45 +164,165 @@ class LocalSemanticEmbeddingFunction(EmbeddingFunction[Documents]):
                 vec[slot] += 3.5 * min(hits, 3)
                 vec[self.lexical_dim + ((cluster_idx * 4 + 1) % self.concept_dim)] += 1.5 * min(hits, 2)
 
-        norm = float(np.linalg.norm(vec))
+        norm = math.sqrt(sum(v * v for v in vec))
         if norm > 0.0:
-            vec /= norm
+            vec = [v / norm for v in vec]
         else:
             vec[0] = 1.0
-        return vec.tolist()
+        return vec
 
     def __call__(self, input: Documents) -> Embeddings:
         return [self._embed_one(str(doc)) for doc in input]
 
 
+class _SQLiteVectorBackend:
+    """Lightweight SQLite + cosine vector backend when ChromaDB is not installed (e.g., Vercel)."""
+
+    def __init__(self, db_path: Path, ef: LocalSemanticEmbeddingFunction) -> None:
+        self.db_path = db_path
+        self.db_path.parent.mkdir(parents=True, exist_ok=True)
+        self._ef = ef
+        self._init_db()
+
+    def _connect(self) -> sqlite3.Connection:
+        return sqlite3.connect(str(self.db_path))
+
+    def _init_db(self) -> None:
+        with self._connect() as conn:
+            conn.execute(
+                """
+                CREATE TABLE IF NOT EXISTS vectors (
+                    collection TEXT NOT NULL,
+                    id TEXT NOT NULL,
+                    document TEXT NOT NULL,
+                    metadata TEXT NOT NULL,
+                    embedding TEXT NOT NULL,
+                    PRIMARY KEY (collection, id)
+                )
+                """
+            )
+
+    def count(self, collection: str) -> int:
+        with self._connect() as conn:
+            row = conn.execute(
+                "SELECT COUNT(*) FROM vectors WHERE collection = ?", (collection,)
+            ).fetchone()
+            return int(row[0]) if row else 0
+
+    def get(self, collection: str) -> dict[str, Any]:
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT id, metadata FROM vectors WHERE collection = ?", (collection,)
+            ).fetchall()
+        return {
+            "ids": [r[0] for r in rows],
+            "metadatas": [json.loads(r[1]) for r in rows],
+        }
+
+    def upsert(
+        self,
+        collection: str,
+        ids: list[str],
+        documents: list[str],
+        metadatas: list[dict[str, Any]],
+    ) -> None:
+        embeddings = [self._ef._embed_one(str(doc)) for doc in documents]
+        with self._connect() as conn:
+            for vid, doc, meta, emb in zip(ids, documents, metadatas, embeddings):
+                conn.execute(
+                    """
+                    INSERT INTO vectors (collection, id, document, metadata, embedding)
+                    VALUES (?, ?, ?, ?, ?)
+                    ON CONFLICT(collection, id) DO UPDATE SET
+                        document = excluded.document,
+                        metadata = excluded.metadata,
+                        embedding = excluded.embedding
+                    """,
+                    (collection, vid, doc, json.dumps(meta), json.dumps(emb)),
+                )
+
+    def delete(self, collection: str, ids: list[str]) -> None:
+        if not ids:
+            return
+        placeholders = ",".join("?" for _ in ids)
+        with self._connect() as conn:
+            conn.execute(
+                f"DELETE FROM vectors WHERE collection = ? AND id IN ({placeholders})",
+                [collection, *ids],
+            )
+
+    def query(self, collection: str, query_text: str, n_results: int = 4) -> dict[str, Any]:
+        q_emb = self._ef._embed_one(query_text)
+        with self._connect() as conn:
+            rows = conn.execute(
+                "SELECT id, metadata, embedding FROM vectors WHERE collection = ?",
+                (collection,),
+            ).fetchall()
+
+        scored: list[tuple[float, str, dict[str, Any]]] = []
+        for vid, meta_json, emb_json in rows:
+            emb = json.loads(emb_json)
+            sim = _cosine_similarity(q_emb, emb)
+            dist = max(0.0, 1.0 - sim)
+            scored.append((dist, vid, json.loads(meta_json)))
+
+        scored.sort(key=lambda item: item[0])
+        top = scored[:n_results]
+        return {
+            "ids": [[item[1] for item in top]],
+            "distances": [[item[0] for item in top]],
+            "metadatas": [[item[2] for item in top]],
+        }
+
+
 class ProfileVectorStore:
-    """ChromaDB-backed persistent vector store for profile fields and learned mappings."""
+    """Persistent vector store using ChromaDB locally and SQLite cosine vectors in serverless."""
 
     def __init__(self, persist_dir: Path = CHROMA_DIR) -> None:
         self.persist_dir = persist_dir
-        self.persist_dir.mkdir(parents=True, exist_ok=True)
         self._ef = LocalSemanticEmbeddingFunction()
-        self._client = chromadb.PersistentClient(path=str(self.persist_dir))
-        self._profile_col = self._client.get_or_create_collection(
-            name="profile_fields",
-            embedding_function=self._ef,
-            metadata={"hnsw:space": "cosine"},
-        )
-        self._learned_col = self._client.get_or_create_collection(
-            name="learned_mappings",
-            embedding_function=self._ef,
-            metadata={"hnsw:space": "cosine"},
-        )
+
+        if HAS_CHROMADB and chromadb is not None:
+            self.engine_name = "ChromaDB"
+            self.persist_dir.mkdir(parents=True, exist_ok=True)
+            self._client = chromadb.PersistentClient(path=str(self.persist_dir))
+            self._profile_col = self._client.get_or_create_collection(
+                name="profile_fields",
+                embedding_function=self._ef,
+                metadata={"hnsw:space": "cosine"},
+            )
+            self._learned_col = self._client.get_or_create_collection(
+                name="learned_mappings",
+                embedding_function=self._ef,
+                metadata={"hnsw:space": "cosine"},
+            )
+            self._sqlite_backend: _SQLiteVectorBackend | None = None
+        else:
+            self.engine_name = "SQLite-Vector"
+            self._client = None
+            self._profile_col = None
+            self._learned_col = None
+            self._sqlite_backend = _SQLiteVectorBackend(
+                db_path=self.persist_dir.parent / "vectors.sqlite3",
+                ef=self._ef,
+            )
 
     def sync_profile(self, entries: list[dict[str, Any]]) -> int:
-        """Index all populated profile entries into ChromaDB and prune removed keys."""
-        existing = self._profile_col.get()
+        """Index all populated profile entries into the vector store and prune removed keys."""
+        if self._profile_col is not None:
+            existing = self._profile_col.get()
+        else:
+            existing = self._sqlite_backend.get("profile_fields")  # type: ignore[union-attr]
+
         existing_ids = set(existing.get("ids", []))
         target_ids = {str(e["id"]) for e in entries}
-
         stale_ids = list(existing_ids - target_ids)
+
         if stale_ids:
-            self._profile_col.delete(ids=stale_ids)
+            if self._profile_col is not None:
+                self._profile_col.delete(ids=stale_ids)
+            else:
+                self._sqlite_backend.delete("profile_fields", stale_ids)  # type: ignore[union-attr]
 
         if not entries:
             return 0
@@ -193,11 +348,14 @@ class ProfileVectorStore:
                 }
             )
 
-        self._profile_col.upsert(ids=ids, documents=docs, metadatas=metadatas)
+        if self._profile_col is not None:
+            self._profile_col.upsert(ids=ids, documents=docs, metadatas=metadatas)
+        else:
+            self._sqlite_backend.upsert("profile_fields", ids, docs, metadatas)  # type: ignore[union-attr]
         return len(ids)
 
     def learn_mapping(self, question: str, field_id: str, display: str) -> dict[str, Any]:
-        """Store a user-taught question -> profile field embedding in ChromaDB."""
+        """Store a user-taught question -> profile field embedding."""
         clean_q = question.strip()
         mapping_id = hashlib.sha1(clean_q.lower().encode("utf-8")).hexdigest()[:16]
         metadata = {
@@ -205,11 +363,18 @@ class ProfileVectorStore:
             "field_id": field_id,
             "display": display,
         }
-        self._learned_col.upsert(ids=[mapping_id], documents=[clean_q], metadatas=[metadata])
+        if self._learned_col is not None:
+            self._learned_col.upsert(ids=[mapping_id], documents=[clean_q], metadatas=[metadata])
+        else:
+            self._sqlite_backend.upsert("learned_mappings", [mapping_id], [clean_q], [metadata])  # type: ignore[union-attr]
         return {"id": mapping_id, **metadata}
 
     def list_learned_mappings(self) -> list[dict[str, Any]]:
-        data = self._learned_col.get()
+        if self._learned_col is not None:
+            data = self._learned_col.get()
+        else:
+            data = self._sqlite_backend.get("learned_mappings")  # type: ignore[union-attr]
+
         ids = data.get("ids", [])
         metas = data.get("metadatas", [])
         items: list[dict[str, Any]] = []
@@ -226,19 +391,34 @@ class ProfileVectorStore:
         return items
 
     def delete_learned_mapping(self, mapping_id: str) -> bool:
-        existing = self._learned_col.get(ids=[mapping_id])
-        if not existing.get("ids"):
+        if self._learned_col is not None:
+            existing = self._learned_col.get(ids=[mapping_id])
+            if not existing.get("ids"):
+                return False
+            self._learned_col.delete(ids=[mapping_id])
+            return True
+        existing = self._sqlite_backend.get("learned_mappings")  # type: ignore[union-attr]
+        if mapping_id not in existing.get("ids", []):
             return False
-        self._learned_col.delete(ids=[mapping_id])
+        self._sqlite_backend.delete("learned_mappings", [mapping_id])  # type: ignore[union-attr]
         return True
 
     def get_status(self) -> dict[str, Any]:
+        if self._profile_col is not None and self._learned_col is not None:
+            prof_count = self._profile_col.count()
+            learned_count = self._learned_col.count()
+            path_str = str(self.persist_dir)
+        else:
+            prof_count = self._sqlite_backend.count("profile_fields")  # type: ignore[union-attr]
+            learned_count = self._sqlite_backend.count("learned_mappings")  # type: ignore[union-attr]
+            path_str = str(self._sqlite_backend.db_path)  # type: ignore[union-attr]
+
         return {
-            "engine": "ChromaDB",
-            "path": str(self.persist_dir),
+            "engine": self.engine_name,
+            "path": path_str,
             "embedding_model": self._ef.name(),
-            "profile_vectors": self._profile_col.count(),
-            "learned_vectors": self._learned_col.count(),
+            "profile_vectors": prof_count,
+            "learned_vectors": learned_count,
             "learned_mappings": self.list_learned_mappings(),
         }
 
@@ -248,7 +428,7 @@ class ProfileVectorStore:
         entries: list[dict[str, Any]],
         min_similarity: float = 0.55,
     ) -> tuple[str | None, str | None, float, str]:
-        """Query learned_mappings first, then profile_fields via ChromaDB vector similarity."""
+        """Query learned_mappings first, then profile_fields via vector similarity."""
         clean_q = question_label.replace("*", "").strip()
         if not clean_q or not entries:
             return None, None, 0.0, ""
@@ -256,13 +436,18 @@ class ProfileVectorStore:
         entry_by_id = {str(e["id"]): e for e in entries}
         q_tokens = set(_tokenize(clean_q))
 
-        # 1. Check learned_mappings collection (user-taught semantic phrasing)
-        learned_count = self._learned_col.count()
+        # 1. Check learned_mappings collection
+        learned_count = (
+            self._learned_col.count()
+            if self._learned_col is not None
+            else self._sqlite_backend.count("learned_mappings")  # type: ignore[union-attr]
+        )
         if learned_count > 0:
-            res = self._learned_col.query(
-                query_texts=[clean_q],
-                n_results=min(3, learned_count),
-            )
+            if self._learned_col is not None:
+                res = self._learned_col.query(query_texts=[clean_q], n_results=min(3, learned_count))
+            else:
+                res = self._sqlite_backend.query("learned_mappings", clean_q, n_results=min(3, learned_count))  # type: ignore[union-attr]
+
             ids_list = (res.get("ids") or [[]])[0]
             dists_list = (res.get("distances") or [[]])[0]
             metas_list = (res.get("metadatas") or [[]])[0]
@@ -276,14 +461,19 @@ class ProfileVectorStore:
                     return entry["display"], entry["value"], round(sim, 3), "learned_vector"
 
         # 2. Query profile_fields collection
-        prof_count = self._profile_col.count()
+        prof_count = (
+            self._profile_col.count()
+            if self._profile_col is not None
+            else self._sqlite_backend.count("profile_fields")  # type: ignore[union-attr]
+        )
         if prof_count == 0:
             return None, None, 0.0, ""
 
-        res = self._profile_col.query(
-            query_texts=[clean_q],
-            n_results=min(4, prof_count),
-        )
+        if self._profile_col is not None:
+            res = self._profile_col.query(query_texts=[clean_q], n_results=min(4, prof_count))
+        else:
+            res = self._sqlite_backend.query("profile_fields", clean_q, n_results=min(4, prof_count))  # type: ignore[union-attr]
+
         ids_list = (res.get("ids") or [[]])[0]
         dists_list = (res.get("distances") or [[]])[0]
 
