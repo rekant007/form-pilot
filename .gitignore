@@ -1,0 +1,15 @@
+# Virtual environment & Python cache
+.venv/
+__pycache__/
+*.py[cod]
+*.egg-info/
+
+# Personal data & browser session (do not commit!)
+profile.json
+history.json
+.browser_profile/
+
+# Environment & IDE files
+.env
+.vscode/
+.idea/

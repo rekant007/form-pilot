@@ -1,0 +1,844 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>FormPilot — Google Form Auto-Filler</title>
+  <link rel="stylesheet" href="/static/style.css" />
+</head>
+<body>
+  <div id="sidebarBackdrop" class="sidebar-backdrop"></div>
+  <div class="layout">
+    <!-- Left Sidebar -->
+    <aside id="sidebar" class="sidebar">
+      <div>
+        <div class="sidebar-brand">
+          <div class="brand-mark">FP</div>
+          <div>
+            <div class="brand-title">FormPilot</div>
+            <div class="brand-sub">Google Form Auto-Filler</div>
+          </div>
+          <button type="button" id="sidebarCloseBtn" class="sidebar-close-btn" aria-label="Close menu">&times;</button>
+        </div>
+
+        <div class="nav-label">Workspace</div>
+        <nav class="nav-list" aria-label="Primary navigation">
+          <a href="/" class="nav-item active" data-page="runner">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <polygon points="5 3 19 12 5 21 5 3"></polygon>
+            </svg>
+            <span>Auto-Fill Runner</span>
+          </a>
+
+          <a href="/profile" class="nav-item" data-page="profile">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"></path>
+              <circle cx="12" cy="7" r="4"></circle>
+            </svg>
+            <span>Personal Profile</span>
+            <span id="navProfileCount" class="nav-badge">0</span>
+          </a>
+
+          <a href="/history" class="nav-item" data-page="history">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <circle cx="12" cy="12" r="10"></circle>
+              <polyline points="12 6 12 12 16 14"></polyline>
+            </svg>
+            <span>Run History</span>
+            <span id="navHistoryCount" class="nav-badge">0</span>
+          </a>
+        </nav>
+      </div>
+
+      <div class="sidebar-footer">
+        <div id="sessionCard" class="session-card">
+          <div class="session-row">
+            <span class="status-dot"></span>
+            <span id="browserPillText">Chromium Idle</span>
+          </div>
+          <div class="session-actions">
+            <button type="button" id="sidebarSubmitBtn" class="btn btn-success btn-sm btn-block" style="display: none;">
+              Submit Form Now
+            </button>
+            <button type="button" id="closeBrowserBtn" class="btn btn-dark-ghost btn-sm btn-block" style="display: none;">
+              Close Chromium
+            </button>
+          </div>
+        </div>
+      </div>
+    </aside>
+
+    <!-- Main Content -->
+    <div class="main-area">
+      <header class="topbar">
+        <div class="topbar-left">
+          <button type="button" id="menuToggleBtn" class="menu-btn" aria-label="Open navigation menu">
+            <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+              <line x1="3" y1="6" x2="21" y2="6"></line>
+              <line x1="3" y1="12" x2="21" y2="12"></line>
+              <line x1="3" y1="18" x2="21" y2="18"></line>
+            </svg>
+          </button>
+          <div class="page-heading">
+            <h1 id="pageTitle">Auto-Fill Runner</h1>
+            <p id="pageSubtitle">Paste any Google Form URL and watch Chromium fill every matched field live.</p>
+          </div>
+        </div>
+        <div class="topbar-right">
+          <button type="button" id="readinessChip" class="readiness-chip">
+            <span id="readinessText">Loading profile...</span>
+          </button>
+        </div>
+      </header>
+
+      <main class="page-content">
+        <!-- PAGE 1: AUTO-FILL RUNNER -->
+        <section id="page-runner" class="page-view active">
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <div class="section-overline">Automation Engine</div>
+                <h2>Launch Google Form Auto-Filler</h2>
+                <p>Opens a visible Playwright Chromium window so you can watch filling and handle Google login if required.</p>
+              </div>
+            </div>
+
+            <form id="autofillForm">
+              <div class="field">
+                <label for="formUrl">Google Form URL</label>
+                <input
+                  type="url"
+                  id="formUrl"
+                  name="formUrl"
+                  class="url-input-lg"
+                  placeholder="https://docs.google.com/forms/d/e/.../viewform"
+                  required
+                />
+              </div>
+
+              <div class="field" style="margin-top: 18px;">
+                <label>Submission Mode</label>
+                <div class="mode-group">
+                  <label class="mode-option">
+                    <input type="radio" name="submitMode" value="fill_only" checked />
+                    <div class="mode-card">
+                      <span class="mode-title">Fill Only (Pause for Review)</span>
+                      <span class="mode-desc">Fills all pages and pauses on the final page. You can click Submit Form Now right here or in Chromium.</span>
+                    </div>
+                  </label>
+
+                  <label class="mode-option">
+                    <input type="radio" name="submitMode" value="auto_submit" />
+                    <div class="mode-card">
+                      <span class="mode-title">Auto-Submit</span>
+                      <span class="mode-desc">Advances through pages and submits automatically if all required fields are matched.</span>
+                    </div>
+                  </label>
+                </div>
+              </div>
+
+              <div class="runner-actions">
+                <button type="submit" id="runAutofillBtn" class="btn btn-primary">
+                  Launch Chromium &amp; Auto-Fill
+                </button>
+                <button type="button" id="submitActiveBtn" class="btn btn-success" style="display: none;">
+                  Submit Form Now
+                </button>
+              </div>
+            </form>
+          </div>
+
+          <div id="reportContainer" class="card" style="display: none;">
+            <div class="card-header">
+              <div>
+                <div class="section-overline">Execution Summary</div>
+                <h2>Field Match Report</h2>
+              </div>
+            </div>
+
+            <div id="reportAlert" class="alert"></div>
+
+            <div class="stats-grid">
+              <div class="stat-tile">
+                <div id="statPages" class="stat-value">0</div>
+                <div class="stat-label">Pages Processed</div>
+              </div>
+              <div class="stat-tile">
+                <div id="statTotal" class="stat-value">0</div>
+                <div class="stat-label">Questions Detected</div>
+              </div>
+              <div class="stat-tile">
+                <div id="statFilled" class="stat-value" style="color: var(--success);">0</div>
+                <div class="stat-label">Auto-Filled</div>
+              </div>
+              <div class="stat-tile">
+                <div id="statUnmatched" class="stat-value" style="color: var(--warning);">0</div>
+                <div class="stat-label">Needs Review</div>
+              </div>
+            </div>
+
+            <div class="table-wrap">
+              <table class="data-table">
+                <thead>
+                  <tr>
+                    <th>Pg</th>
+                    <th>Question</th>
+                    <th>Type</th>
+                    <th>Matched Profile Value</th>
+                    <th>Status</th>
+                  </tr>
+                </thead>
+                <tbody id="reportTableBody"></tbody>
+              </table>
+            </div>
+          </div>
+        </section>
+
+        <!-- PAGE 2: PERSONAL PROFILE -->
+        <section id="page-profile" class="page-view">
+          <form id="profileForm">
+            <div class="card">
+              <div class="card-header">
+                <div>
+                  <div class="section-overline">Section 1 of 4</div>
+                  <h2>Identity &amp; Contact</h2>
+                  <p>Core personal details saved locally in <code>profile.json</code>.</p>
+                </div>
+              </div>
+              <div class="form-grid">
+                <div class="field">
+                  <label for="full_name">Full Name</label>
+                  <input type="text" id="full_name" name="full_name" placeholder="e.g., Aarav Sharma" />
+                </div>
+                <div class="field">
+                  <label for="email">Email</label>
+                  <input type="email" id="email" name="email" placeholder="e.g., aarav@example.com" />
+                </div>
+                <div class="field">
+                  <label for="phone">Phone Number</label>
+                  <input type="tel" id="phone" name="phone" placeholder="e.g., +91 9876543210" />
+                </div>
+                <div class="field">
+                  <label for="city">City</label>
+                  <input type="text" id="city" name="city" placeholder="e.g., New Delhi" />
+                </div>
+              </div>
+            </div>
+
+            <div class="card">
+              <div class="card-header">
+                <div>
+                  <div class="section-overline">Section 2 of 4</div>
+                  <h2>Academic &amp; Campus Details</h2>
+                  <p>Used for college, placement, event registration, and transport forms.</p>
+                </div>
+              </div>
+              <div class="form-grid-3">
+                <div class="field">
+                  <label for="organization">College / Company Name</label>
+                  <input type="text" id="organization" name="organization" placeholder="e.g., NSUT / Acme Corp" />
+                </div>
+                <div class="field">
+                  <label for="roll_number">Roll Number / ID</label>
+                  <input type="text" id="roll_number" name="roll_number" placeholder="e.g., 2023UCS1042" />
+                </div>
+                <div class="field">
+                  <label for="course">Course / Degree</label>
+                  <input type="text" id="course" name="course" placeholder="e.g., BCA, B.Tech - Mechanical" />
+                </div>
+                <div class="field">
+                  <label for="branch">Branch / Department</label>
+                  <input type="text" id="branch" name="branch" placeholder="e.g., Mechanical / Computer Science" />
+                </div>
+                <div class="field">
+                  <label for="semester">Semester</label>
+                  <input type="text" id="semester" name="semester" placeholder="e.g., 4th Semester" />
+                </div>
+                <div class="field">
+                  <label for="section">Section</label>
+                  <input type="text" id="section" name="section" placeholder="e.g., A / B / CS-1" />
+                </div>
+                <div class="field">
+                  <label for="bus_route">Bus Route</label>
+                  <input type="text" id="bus_route" name="bus_route" placeholder="e.g., Route 12 / Dwarka" />
+                </div>
+              </div>
+            </div>
+
+            <div class="card">
+              <div class="card-header">
+                <div>
+                  <div class="section-overline">Section 3 of 4</div>
+                  <h2>Online Profiles &amp; Portfolio</h2>
+                  <p>Links matched to GitHub, LinkedIn, website, or portfolio prompts.</p>
+                </div>
+              </div>
+              <div class="form-grid-3">
+                <div class="field">
+                  <label for="linkedin">LinkedIn URL</label>
+                  <input type="url" id="linkedin" name="linkedin" placeholder="https://linkedin.com/in/username" />
+                </div>
+                <div class="field">
+                  <label for="github">GitHub URL</label>
+                  <input type="url" id="github" name="github" placeholder="https://github.com/username" />
+                </div>
+                <div class="field">
+                  <label for="portfolio">Portfolio URL</label>
+                  <input type="url" id="portfolio" name="portfolio" placeholder="https://yourwebsite.dev" />
+                </div>
+              </div>
+            </div>
+
+            <div class="card">
+              <div class="card-header">
+                <div>
+                  <div class="section-overline">Section 4 of 4</div>
+                  <h2>Custom Key-Value Pairs</h2>
+                  <p>Add any extra fields like <code>CGPA</code>, <code>Graduation Year</code>, <code>Gender</code>, or <code>Skills</code>.</p>
+                </div>
+                <button type="button" id="addCustomBtn" class="btn btn-secondary btn-sm">+ Add Field</button>
+              </div>
+              <div id="customFieldsList" class="custom-list"></div>
+            </div>
+
+            <div class="save-bar">
+              <span id="saveFeedback" class="save-feedback">Saved to profile.json</span>
+              <button type="submit" id="saveProfileBtn" class="btn btn-primary">Save Profile Changes</button>
+            </div>
+          </form>
+        </section>
+
+        <!-- PAGE 3: RUN HISTORY -->
+        <section id="page-history" class="page-view">
+          <div class="card">
+            <div class="card-header">
+              <div>
+                <div class="section-overline">Activity Log</div>
+                <h2>Recent Form Runs</h2>
+                <p>Quickly inspect past autofill runs or reload any Google Form URL back into the runner.</p>
+              </div>
+              <button type="button" id="clearHistoryBtn" class="btn btn-secondary btn-sm">Clear History</button>
+            </div>
+
+            <div id="historyContainer"></div>
+          </div>
+        </section>
+      </main>
+    </div>
+
+    <!-- Mobile Bottom Navigation -->
+    <nav class="mobile-bottom-nav" aria-label="Mobile navigation">
+      <a href="/" class="mobile-nav-btn active" data-page="runner">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <polygon points="5 3 19 12 5 21 5 3"></polygon>
+        </svg>
+        <span>Runner</span>
+      </a>
+      <a href="/profile" class="mobile-nav-btn" data-page="profile">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <path d="M20 21v-2a4 4 0 0 0-4-4H8a4 4 0 0 0-4 4v2"></path>
+          <circle cx="12" cy="7" r="4"></circle>
+        </svg>
+        <span>Profile</span>
+      </a>
+      <a href="/history" class="mobile-nav-btn" data-page="history">
+        <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round">
+          <circle cx="12" cy="12" r="10"></circle>
+          <polyline points="12 6 12 12 16 14"></polyline>
+        </svg>
+        <span>History</span>
+      </a>
+    </nav>
+  </div>
+
+  <script>
+    const STANDARD_KEYS = [
+      "full_name",
+      "email",
+      "phone",
+      "organization",
+      "roll_number",
+      "course",
+      "branch",
+      "semester",
+      "section",
+      "bus_route",
+      "linkedin",
+      "github",
+      "portfolio",
+      "city",
+    ];
+
+    const PAGE_META = {
+      runner: {
+        path: "/",
+        title: "Auto-Fill Runner",
+        subtitle: "Paste any Google Form URL and watch Chromium fill every matched field live.",
+      },
+      profile: {
+        path: "/profile",
+        title: "Personal Profile",
+        subtitle: "Manage your reusable identity, academic details, links, and custom fields in profile.json.",
+      },
+      history: {
+        path: "/history",
+        title: "Run History",
+        subtitle: "Review recent Google Form runs and re-launch any URL with one click.",
+      },
+    };
+
+    const navItems = document.querySelectorAll(".nav-item");
+    const mobileNavItems = document.querySelectorAll(".mobile-nav-btn");
+    const pageViews = document.querySelectorAll(".page-view");
+    const sidebar = document.getElementById("sidebar");
+    const sidebarBackdrop = document.getElementById("sidebarBackdrop");
+    const menuToggleBtn = document.getElementById("menuToggleBtn");
+    const sidebarCloseBtn = document.getElementById("sidebarCloseBtn");
+    const pageTitleEl = document.getElementById("pageTitle");
+    const pageSubtitleEl = document.getElementById("pageSubtitle");
+    const readinessChip = document.getElementById("readinessChip");
+    const readinessText = document.getElementById("readinessText");
+    const navProfileCount = document.getElementById("navProfileCount");
+    const navHistoryCount = document.getElementById("navHistoryCount");
+
+    const customFieldsList = document.getElementById("customFieldsList");
+    const addCustomBtn = document.getElementById("addCustomBtn");
+    const profileForm = document.getElementById("profileForm");
+    const saveFeedback = document.getElementById("saveFeedback");
+    const saveProfileBtn = document.getElementById("saveProfileBtn");
+
+    const autofillForm = document.getElementById("autofillForm");
+    const runAutofillBtn = document.getElementById("runAutofillBtn");
+    const submitActiveBtn = document.getElementById("submitActiveBtn");
+    const sidebarSubmitBtn = document.getElementById("sidebarSubmitBtn");
+    const formUrlInput = document.getElementById("formUrl");
+
+    const sessionCard = document.getElementById("sessionCard");
+    const browserPillText = document.getElementById("browserPillText");
+    const closeBrowserBtn = document.getElementById("closeBrowserBtn");
+
+    const reportContainer = document.getElementById("reportContainer");
+    const reportAlert = document.getElementById("reportAlert");
+    const reportTableBody = document.getElementById("reportTableBody");
+
+    const historyContainer = document.getElementById("historyContainer");
+    const clearHistoryBtn = document.getElementById("clearHistoryBtn");
+
+    function escapeHtml(str) {
+      const div = document.createElement("div");
+      div.textContent = str ?? "";
+      return div.innerHTML;
+    }
+
+    function pageFromPath(pathname) {
+      if (pathname === "/profile") return "profile";
+      if (pathname === "/history") return "history";
+      return "runner";
+    }
+
+    function openDrawer() {
+      sidebar.classList.add("open");
+      sidebarBackdrop.classList.add("open");
+    }
+
+    function closeDrawer() {
+      sidebar.classList.remove("open");
+      sidebarBackdrop.classList.remove("open");
+    }
+
+    menuToggleBtn.addEventListener("click", openDrawer);
+    sidebarCloseBtn.addEventListener("click", closeDrawer);
+    sidebarBackdrop.addEventListener("click", closeDrawer);
+    document.addEventListener("keydown", (e) => {
+      if (e.key === "Escape") closeDrawer();
+    });
+
+    function navigateTo(pageKey, push = true) {
+      const meta = PAGE_META[pageKey] || PAGE_META.runner;
+      navItems.forEach((item) => item.classList.toggle("active", item.dataset.page === pageKey));
+      mobileNavItems.forEach((item) => item.classList.toggle("active", item.dataset.page === pageKey));
+      pageViews.forEach((view) => view.classList.toggle("active", view.id === `page-${pageKey}`));
+      pageTitleEl.textContent = meta.title;
+      pageSubtitleEl.textContent = meta.subtitle;
+      closeDrawer();
+
+      if (push && window.location.pathname !== meta.path) {
+        window.history.pushState({ page: pageKey }, "", meta.path);
+      }
+      if (pageKey === "history") {
+        loadHistory();
+      }
+    }
+
+    [...navItems, ...mobileNavItems].forEach((item) => {
+      item.addEventListener("click", (e) => {
+        e.preventDefault();
+        navigateTo(item.dataset.page, true);
+      });
+    });
+
+    readinessChip.addEventListener("click", () => navigateTo("profile", true));
+
+    window.addEventListener("popstate", () => {
+      navigateTo(pageFromPath(window.location.pathname), false);
+    });
+
+    function updateProfileCounts(profile) {
+      const filledStandard = STANDARD_KEYS.filter((k) => String(profile[k] || "").trim().length > 0).length;
+      const filledCustom = (profile.custom_fields || []).filter(
+        (c) => String(c.key || "").trim() && String(c.value || "").trim()
+      ).length;
+      const totalFilled = filledStandard + filledCustom;
+      navProfileCount.textContent = String(totalFilled);
+      readinessText.textContent = `${filledStandard}/${STANDARD_KEYS.length} fields + ${filledCustom} custom ready`;
+    }
+
+    function renderEmptyCustomHint() {
+      if (customFieldsList.children.length === 0) {
+        const empty = document.createElement("div");
+        empty.className = "empty-state";
+        empty.textContent = "No custom fields yet. Click '+ Add Field' to add CGPA, Graduation Year, etc.";
+        customFieldsList.appendChild(empty);
+      }
+    }
+
+    function addCustomRow(key = "", value = "") {
+      const emptyHint = customFieldsList.querySelector(".empty-state");
+      if (emptyHint) emptyHint.remove();
+
+      const row = document.createElement("div");
+      row.className = "custom-row";
+
+      const keyInput = document.createElement("input");
+      keyInput.type = "text";
+      keyInput.placeholder = "Field name (e.g., CGPA)";
+      keyInput.className = "custom-key";
+      keyInput.value = key;
+
+      const valInput = document.createElement("input");
+      valInput.type = "text";
+      valInput.placeholder = "Value (e.g., 8.9)";
+      valInput.className = "custom-value";
+      valInput.value = value;
+
+      const removeBtn = document.createElement("button");
+      removeBtn.type = "button";
+      removeBtn.className = "btn btn-danger-ghost";
+      removeBtn.title = "Remove field";
+      removeBtn.textContent = "×";
+      removeBtn.addEventListener("click", () => {
+        row.remove();
+        renderEmptyCustomHint();
+      });
+
+      row.appendChild(keyInput);
+      row.appendChild(valInput);
+      row.appendChild(removeBtn);
+      customFieldsList.appendChild(row);
+    }
+
+    function collectProfilePayload() {
+      const payload = {};
+      for (const key of STANDARD_KEYS) {
+        payload[key] = document.getElementById(key).value.trim();
+      }
+      const customFields = [];
+      customFieldsList.querySelectorAll(".custom-row").forEach((row) => {
+        const key = row.querySelector(".custom-key").value.trim();
+        const value = row.querySelector(".custom-value").value.trim();
+        if (key || value) {
+          customFields.push({ key, value });
+        }
+      });
+      payload.custom_fields = customFields;
+      return payload;
+    }
+
+    async function loadProfile() {
+      try {
+        const res = await fetch("/api/profile");
+        if (!res.ok) return;
+        const data = await res.json();
+        const profile = data.profile || {};
+        for (const key of STANDARD_KEYS) {
+          document.getElementById(key).value = profile[key] || "";
+        }
+        customFieldsList.innerHTML = "";
+        const custom = profile.custom_fields || [];
+        if (custom.length === 0) {
+          renderEmptyCustomHint();
+        } else {
+          custom.forEach((item) => addCustomRow(item.key || "", item.value || ""));
+        }
+        updateProfileCounts(profile);
+      } catch (err) {
+        console.error("Failed to load profile:", err);
+      }
+    }
+
+    async function persistProfile() {
+      saveProfileBtn.disabled = true;
+      try {
+        const payload = collectProfilePayload();
+        const res = await fetch("/api/profile", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify(payload),
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          throw new Error(data.detail || "Failed to save profile");
+        }
+        updateProfileCounts(data.profile || payload);
+        saveFeedback.textContent = "Saved to profile.json";
+        saveFeedback.style.color = "var(--success)";
+        saveFeedback.classList.add("visible");
+        setTimeout(() => saveFeedback.classList.remove("visible"), 2600);
+        return true;
+      } catch (err) {
+        saveFeedback.textContent = err.message;
+        saveFeedback.style.color = "var(--danger)";
+        saveFeedback.classList.add("visible");
+        return false;
+      } finally {
+        saveProfileBtn.disabled = false;
+      }
+    }
+
+    function updateBrowserStatusUI(isOpen, canSubmit = false) {
+      if (isOpen) {
+        sessionCard.classList.add("active");
+        browserPillText.textContent = "Chromium Active";
+        closeBrowserBtn.style.display = "inline-flex";
+      } else {
+        sessionCard.classList.remove("active");
+        browserPillText.textContent = "Chromium Idle";
+        closeBrowserBtn.style.display = "none";
+      }
+      const showSubmit = isOpen && canSubmit ? "inline-flex" : "none";
+      submitActiveBtn.style.display = showSubmit;
+      sidebarSubmitBtn.style.display = showSubmit;
+    }
+
+    async function pollBrowserStatus() {
+      try {
+        const res = await fetch("/api/browser-status");
+        if (res.ok) {
+          const data = await res.json();
+          updateBrowserStatusUI(Boolean(data.browser_open), Boolean(data.can_submit));
+        }
+      } catch {
+        // Ignore transient poll errors
+      }
+    }
+
+    function renderReport(report) {
+      reportContainer.style.display = "block";
+      reportAlert.className = `alert ${report.status || "error"}`;
+      reportAlert.textContent = report.message || "Finished.";
+
+      document.getElementById("statPages").textContent = report.pages_processed ?? 0;
+      document.getElementById("statTotal").textContent = report.total_fields ?? 0;
+      document.getElementById("statFilled").textContent = report.filled_count ?? 0;
+      document.getElementById("statUnmatched").textContent = report.unmatched_count ?? 0;
+
+      reportTableBody.innerHTML = "";
+      const fields = report.fields || [];
+      if (fields.length === 0) {
+        const tr = document.createElement("tr");
+        tr.innerHTML = `<td colspan="5" class="muted-text" style="text-align:center;padding:18px;">No form questions were extracted.</td>`;
+        reportTableBody.appendChild(tr);
+      } else {
+        fields.forEach((f) => {
+          const tr = document.createElement("tr");
+          const reqBadge = f.required ? ` <span class="req-star">*</span>` : "";
+          const valueText = f.filled_value
+            ? `<strong>${escapeHtml(f.matched_key || "")}</strong><br><span class="muted-text">${escapeHtml(f.filled_value)}</span>`
+            : `<span class="muted-text">${escapeHtml(f.note || "—")}</span>`;
+
+          tr.innerHTML = `
+            <td data-label="Page">${escapeHtml(String(f.page))}</td>
+            <td data-label="Question">${escapeHtml(f.question)}${reqBadge}</td>
+            <td data-label="Type"><span class="type-tag">${escapeHtml(f.input_type)}</span></td>
+            <td data-label="Matched">${valueText}</td>
+            <td data-label="Status"><span class="badge ${escapeHtml(f.status)}">${escapeHtml(f.status.replace("_", " "))}</span></td>
+          `;
+          reportTableBody.appendChild(tr);
+        });
+      }
+
+      const canSubmitNow = Boolean(report.browser_open) && ["paused_for_review", "incomplete_required"].includes(report.status);
+      updateBrowserStatusUI(Boolean(report.browser_open), canSubmitNow);
+    }
+
+    async function handleSubmitActive() {
+      submitActiveBtn.disabled = true;
+      sidebarSubmitBtn.disabled = true;
+      submitActiveBtn.innerHTML = `<span class="spinner"></span> Submitting...`;
+      sidebarSubmitBtn.textContent = "Submitting...";
+      try {
+        const res = await fetch("/api/submit-active", { method: "POST" });
+        const data = await res.json();
+        reportContainer.style.display = "block";
+        reportAlert.className = `alert ${data.status || "error"}`;
+        reportAlert.textContent = data.message || "Submit completed.";
+        updateBrowserStatusUI(Boolean(data.browser_open), Boolean(data.can_submit));
+      } catch (err) {
+        reportContainer.style.display = "block";
+        reportAlert.className = "alert error";
+        reportAlert.textContent = err.message || "Failed to submit active form.";
+      } finally {
+        submitActiveBtn.disabled = false;
+        sidebarSubmitBtn.disabled = false;
+        submitActiveBtn.textContent = "Submit Form Now";
+        sidebarSubmitBtn.textContent = "Submit Form Now";
+      }
+    }
+
+    async function loadHistory() {
+      try {
+        const res = await fetch("/api/history");
+        if (!res.ok) return;
+        const data = await res.json();
+        const items = data.history || [];
+        navHistoryCount.textContent = String(items.length);
+
+        if (items.length === 0) {
+          historyContainer.innerHTML = `<div class="empty-state">No runs recorded yet. Launch an autofill from the Auto-Fill Runner page to see activity here.</div>`;
+          return;
+        }
+
+        const rows = items
+          .map(
+            (item) => `
+          <tr>
+            <td data-label="Time" style="white-space:nowrap;">${escapeHtml(item.timestamp)}</td>
+            <td data-label="Form URL"><div class="url-cell" title="${escapeHtml(item.url)}">${escapeHtml(item.url)}</div></td>
+            <td data-label="Mode"><span class="type-tag">${escapeHtml(item.mode)}</span></td>
+            <td data-label="Filled"><strong>${escapeHtml(String(item.filled_count))}</strong> / ${escapeHtml(String(item.total_fields))}</td>
+            <td data-label="Status"><span class="badge ${escapeHtml(item.status)}">${escapeHtml((item.status || "").replaceAll("_", " "))}</span></td>
+            <td data-label="Action">
+              <button type="button" class="btn btn-secondary btn-sm rerun-btn" data-url="${escapeHtml(item.url)}">
+                Load URL
+              </button>
+            </td>
+          </tr>
+        `
+          )
+          .join("");
+
+        historyContainer.innerHTML = `
+          <div class="table-wrap">
+            <table class="data-table">
+              <thead>
+                <tr>
+                  <th>Time</th>
+                  <th>Google Form URL</th>
+                  <th>Mode</th>
+                  <th>Filled</th>
+                  <th>Status</th>
+                  <th>Action</th>
+                </tr>
+              </thead>
+              <tbody>${rows}</tbody>
+            </table>
+          </div>
+        `;
+
+        historyContainer.querySelectorAll(".rerun-btn").forEach((btn) => {
+          btn.addEventListener("click", () => {
+            formUrlInput.value = btn.dataset.url || "";
+            navigateTo("runner", true);
+            formUrlInput.focus();
+          });
+        });
+      } catch (err) {
+        console.error("Failed to load history:", err);
+      }
+    }
+
+    addCustomBtn.addEventListener("click", () => addCustomRow("", ""));
+
+    profileForm.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      await persistProfile();
+    });
+
+    autofillForm.addEventListener("submit", async (e) => {
+      e.preventDefault();
+      const url = formUrlInput.value.trim();
+      const mode = document.querySelector('input[name="submitMode"]:checked').value;
+      const autoSubmit = mode === "auto_submit";
+
+      const saved = await persistProfile();
+      if (!saved) return;
+
+      runAutofillBtn.disabled = true;
+      runAutofillBtn.innerHTML = `<span class="spinner"></span> Running Chromium Auto-Fill...`;
+
+      try {
+        const res = await fetch("/api/autofill", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ url, auto_submit: autoSubmit }),
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          renderReport({
+            status: "error",
+            message: data.detail || "Auto-fill request failed.",
+            pages_processed: 0,
+            total_fields: 0,
+            filled_count: 0,
+            unmatched_count: 0,
+            browser_open: false,
+            fields: [],
+          });
+          return;
+        }
+        renderReport(data);
+        loadHistory();
+      } catch (err) {
+        renderReport({
+          status: "error",
+          message: err.message || "Network error while contacting backend.",
+          pages_processed: 0,
+          total_fields: 0,
+          filled_count: 0,
+          unmatched_count: 0,
+          browser_open: false,
+          fields: [],
+        });
+      } finally {
+        runAutofillBtn.disabled = false;
+        runAutofillBtn.textContent = "Launch Chromium & Auto-Fill";
+      }
+    });
+
+    submitActiveBtn.addEventListener("click", handleSubmitActive);
+    sidebarSubmitBtn.addEventListener("click", handleSubmitActive);
+
+    closeBrowserBtn.addEventListener("click", async () => {
+      closeBrowserBtn.disabled = true;
+      try {
+        await fetch("/api/close-browser", { method: "POST" });
+        updateBrowserStatusUI(false, false);
+      } finally {
+        closeBrowserBtn.disabled = false;
+      }
+    });
+
+    clearHistoryBtn.addEventListener("click", async () => {
+      await fetch("/api/history", { method: "DELETE" });
+      loadHistory();
+    });
+
+    // Initialize
+    navigateTo(pageFromPath(window.location.pathname), false);
+    loadProfile();
+    loadHistory();
+    pollBrowserStatus();
+    setInterval(pollBrowserStatus, 3000);
+  </script>
+</body>
+</html>
